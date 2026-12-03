@@ -162,6 +162,7 @@ struct GBVideo {
 	uint16_t palette[64];
 
 	bool sgbBorders;
+	bool dmgPaletteLock; // a chosen DMG palette replaces SGB colors until the core reloads
 
 	uint32_t frameCounter;
 	int frameskip;
@@ -186,6 +187,7 @@ void GBVideoSwitchBank(struct GBVideo* video, uint8_t value);
 
 void GBVideoDisableCGB(struct GBVideo* video);
 void GBVideoSetPalette(struct GBVideo* video, unsigned index, uint32_t color);
+void GBVideoLockDmgPalette(struct GBVideo* video);
 
 void GBVideoWriteSGBPacket(struct GBVideo* video, uint8_t* data);
 

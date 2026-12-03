@@ -603,6 +603,9 @@ void _endMode1(struct mTiming* timing, void* context, uint32_t cyclesLate) {
 		next = GB_VIDEO_MODE_2_LENGTH;
 		video->mode = 2;
 		video->modeEvent.callback = _endMode2;
+		// Vblank is over. A chosen palette has to be back before the first line, or the game's own colors win.
+		if (video->dmgPaletteLock)
+			GBVideoLockDmgPalette(video);
 	} else if (video->ly == GB_VIDEO_VERTICAL_TOTAL_PIXELS) {
 		video->p->memory.io[GB_REG_LY] = 0;
 		next = GB_VIDEO_HORIZONTAL_LENGTH - 8;
@@ -827,6 +830,30 @@ void GBVideoWritePalette(struct GBVideo* video, uint16_t address, uint8_t value)
 			break;
 		}
 	} else if (video->p->model >= GB_MODEL_CGB) {
+		if (video->dmgPaletteLock) {
+			// The game keeps writing its own colors. Walk the index, but leave the chosen palette on screen.
+			switch (address) {
+			case GB_REG_BCPD:
+				if (video->bcpIncrement) {
+					++video->bcpIndex;
+					video->bcpIndex &= 0x3F;
+					video->p->memory.io[GB_REG_BCPS] &= 0x80;
+					video->p->memory.io[GB_REG_BCPS] |= video->bcpIndex;
+				}
+				video->p->memory.io[GB_REG_BCPD] = video->palette[video->bcpIndex >> 1] >> (8 * (video->bcpIndex & 1));
+				break;
+			case GB_REG_OCPD:
+				if (video->ocpIncrement) {
+					++video->ocpIndex;
+					video->ocpIndex &= 0x3F;
+					video->p->memory.io[GB_REG_OCPS] &= 0x80;
+					video->p->memory.io[GB_REG_OCPS] |= video->ocpIndex;
+				}
+				video->p->memory.io[GB_REG_OCPD] = video->palette[(video->ocpIndex >> 1) + 32] >> (8 * (video->ocpIndex & 1));
+				break;
+			}
+			return;
+		}
 		switch (address) {
 		case GB_REG_BCPD:
 			if (video->mode != 3) {
@@ -885,19 +912,54 @@ void GBVideoSetPalette(struct GBVideo* video, unsigned index, uint32_t color) {
 	video->dmgPalette[index] = M_RGB8_TO_RGB5(color);
 }
 
+static void _pushLockedDmgPalette(struct GBVideo* video) {
+	int i;
+	// Every background and sprite palette, so an attribute or a CGB game cannot keep its own colors.
+	for (i = 0; i < 32; ++i) {
+		video->palette[i] = video->dmgPalette[i & 3];
+		video->renderer->writePalette(video->renderer, i, video->dmgPalette[i & 3]);
+	}
+	for (i = 0; i < 32; ++i) {
+		int shade = 4 + (i & 3) + ((i >> 2) >= 4 ? 4 : 0);
+		video->palette[32 + i] = video->dmgPalette[shade];
+		video->renderer->writePalette(video->renderer, 32 + i, video->dmgPalette[shade]);
+	}
+}
+
+void GBVideoLockDmgPalette(struct GBVideo* video) {
+	if (!video->p || !video->renderer || !video->renderer->writePalette) {
+		return;
+	}
+	video->dmgPaletteLock = true;
+	// Autodetect is 0xFF, which shares bits with CGB. The real model is not known yet.
+	if (video->p->model == GB_MODEL_AUTODETECT) {
+		return;
+	}
+	if (video->p->model & (GB_MODEL_SGB | GB_MODEL_CGB)) {
+		_pushLockedDmgPalette(video);
+		return;
+	}
+	GBVideoWritePalette(video, GB_REG_BGP, video->p->memory.io[GB_REG_BGP]);
+	GBVideoWritePalette(video, GB_REG_OBP0, video->p->memory.io[GB_REG_OBP0]);
+	GBVideoWritePalette(video, GB_REG_OBP1, video->p->memory.io[GB_REG_OBP1]);
+}
+
 void GBVideoDisableCGB(struct GBVideo* video) {
-	video->dmgPalette[0] = video->palette[0];
-	video->dmgPalette[1] = video->palette[1];
-	video->dmgPalette[2] = video->palette[2];
-	video->dmgPalette[3] = video->palette[3];
-	video->dmgPalette[4] = video->palette[8 * 4 + 0];
-	video->dmgPalette[5] = video->palette[8 * 4 + 1];
-	video->dmgPalette[6] = video->palette[8 * 4 + 2];
-	video->dmgPalette[7] = video->palette[8 * 4 + 3];
-	video->dmgPalette[8] = video->palette[9 * 4 + 0];
-	video->dmgPalette[9] = video->palette[9 * 4 + 1];
-	video->dmgPalette[10] = video->palette[9 * 4 + 2];
-	video->dmgPalette[11] = video->palette[9 * 4 + 3];
+	// A chosen palette stays. Copying the screen here would replace it with whatever the game last sent.
+	if (!video->dmgPaletteLock) {
+		video->dmgPalette[0] = video->palette[0];
+		video->dmgPalette[1] = video->palette[1];
+		video->dmgPalette[2] = video->palette[2];
+		video->dmgPalette[3] = video->palette[3];
+		video->dmgPalette[4] = video->palette[8 * 4 + 0];
+		video->dmgPalette[5] = video->palette[8 * 4 + 1];
+		video->dmgPalette[6] = video->palette[8 * 4 + 2];
+		video->dmgPalette[7] = video->palette[8 * 4 + 3];
+		video->dmgPalette[8] = video->palette[9 * 4 + 0];
+		video->dmgPalette[9] = video->palette[9 * 4 + 1];
+		video->dmgPalette[10] = video->palette[9 * 4 + 2];
+		video->dmgPalette[11] = video->palette[9 * 4 + 3];
+	}
 	video->renderer->deinit(video->renderer);
 	video->renderer->init(video->renderer, video->p->model, video->sgbBorders);
 }
@@ -918,8 +980,10 @@ void GBVideoWriteSGBPacket(struct GBVideo* video, uint8_t* data) {
 	if (video->sgbCommandHeader & 7) {
 		return;
 	}
+	bool palettePacket = false;
 	switch (video->sgbCommandHeader >> 3) {
 	case SGB_PAL01:
+		palettePacket = true;
 		video->palette[0] = video->sgbPacketBuffer[1] | (video->sgbPacketBuffer[2] << 8);
 		video->palette[1] = video->sgbPacketBuffer[3] | (video->sgbPacketBuffer[4] << 8);
 		video->palette[2] = video->sgbPacketBuffer[5] | (video->sgbPacketBuffer[6] << 8);
@@ -945,6 +1009,7 @@ void GBVideoWriteSGBPacket(struct GBVideo* video, uint8_t* data) {
 		video->renderer->writePalette(video->renderer, 12, video->palette[12]);
 		break;
 	case SGB_PAL23:
+		palettePacket = true;
 		video->palette[9] = video->sgbPacketBuffer[3] | (video->sgbPacketBuffer[4] << 8);
 		video->palette[10] = video->sgbPacketBuffer[5] | (video->sgbPacketBuffer[6] << 8);
 		video->palette[11] = video->sgbPacketBuffer[7] | (video->sgbPacketBuffer[8] << 8);
@@ -960,6 +1025,7 @@ void GBVideoWriteSGBPacket(struct GBVideo* video, uint8_t* data) {
 		video->renderer->writePalette(video->renderer, 15, video->palette[15]);
 		break;
 	case SGB_PAL03:
+		palettePacket = true;
 		video->palette[0] = video->sgbPacketBuffer[1] | (video->sgbPacketBuffer[2] << 8);
 		video->palette[1] = video->sgbPacketBuffer[3] | (video->sgbPacketBuffer[4] << 8);
 		video->palette[2] = video->sgbPacketBuffer[5] | (video->sgbPacketBuffer[6] << 8);
@@ -984,6 +1050,7 @@ void GBVideoWriteSGBPacket(struct GBVideo* video, uint8_t* data) {
 		video->renderer->writePalette(video->renderer, 15, video->palette[15]);
 		break;
 	case SGB_PAL12:
+		palettePacket = true;
 		video->palette[5] = video->sgbPacketBuffer[3] | (video->sgbPacketBuffer[4] << 8);
 		video->palette[6] = video->sgbPacketBuffer[5] | (video->sgbPacketBuffer[6] << 8);
 		video->palette[7] = video->sgbPacketBuffer[7] | (video->sgbPacketBuffer[8] << 8);
@@ -999,6 +1066,7 @@ void GBVideoWriteSGBPacket(struct GBVideo* video, uint8_t* data) {
 		video->renderer->writePalette(video->renderer, 11, video->palette[11]);
 		break;
 	case SGB_PAL_SET:
+		palettePacket = true;
 		for (i = 0; i < 4; ++i) {
 			uint16_t entry = (video->sgbPacketBuffer[2 + (i * 2)] << 8) | video->sgbPacketBuffer[1 + (i * 2)];
 			if (entry >= 0x200) {
@@ -1041,6 +1109,10 @@ void GBVideoWriteSGBPacket(struct GBVideo* video, uint8_t* data) {
 		return;
 	}
 	video->renderer->writeSGBPacket(video->renderer, video->sgbPacketBuffer);
+	// After the renderer applies the packet. Otherwise its palette write puts the game's colors back.
+	if (palettePacket && video->dmgPaletteLock) {
+		_pushLockedDmgPalette(video);
+	}
 }
 
 static void GBVideoDummyRendererInit(struct GBVideoRenderer* renderer, enum GBModel model, bool borders) {

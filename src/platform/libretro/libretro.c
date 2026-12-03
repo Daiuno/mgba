@@ -219,6 +219,15 @@ static void _initRumble(void) {
 }
 
 #ifdef M_CORE_GB
+/* Survives a frame, not a load. A load or reset clears it so the lock runs again once the model is known. */
+static bool gbPalApplied;
+static char gbPalAppliedName[64];
+
+static void _forgetGbPal(void) {
+	gbPalApplied = false;
+	gbPalAppliedName[0] = '\0';
+}
+
 static void _updateGbPal(void) {
 	struct retro_variable var;
 	var.key = "mgba_gb_colors";
@@ -227,6 +236,14 @@ static void _updateGbPal(void) {
 		const struct GBColorPreset* presets;
 		size_t listSize = GBColorPresetList(&presets);
 		size_t i;
+		bool changed = gbPalApplied && strncmp(gbPalAppliedName, var.value, sizeof(gbPalAppliedName)) != 0;
+		/* The wrapper reads other options every frame, and that clears the frontend's updated flag
+		 * before mGBA's own run sees it. Calling this every frame still has to be cheap. */
+		if (gbPalApplied && !changed)
+			return;
+		gbPalApplied = true;
+		strncpy(gbPalAppliedName, var.value, sizeof(gbPalAppliedName) - 1);
+		gbPalAppliedName[sizeof(gbPalAppliedName) - 1] = '\0';
 		for (i = 0; i < listSize; ++i) {
 			if (strcmp(presets[i].name, var.value) != 0) {
 				continue;
@@ -244,6 +261,11 @@ static void _updateGbPal(void) {
 			mCoreConfigSetUIntValue(&core->config, "gb.pal[10]", presets[i].colors[10] & 0xFFFFFF);
 			mCoreConfigSetUIntValue(&core->config, "gb.pal[11]", presets[i].colors[11] & 0xFFFFFF);
 			core->reloadConfigOption(core, "gb.pal", NULL);
+			// SGB games (Yellow) keep sending their own colors, so the option never reached the screen.
+			// Grayscale is the untouched default and still leaves those colors alone.
+			if (core->board && (changed || strcmp(var.value, "Grayscale") != 0)) {
+				GBVideoLockDmgPalette(&((struct GB*) core->board)->video);
+			}
 			break;
 		}
 	}
@@ -845,6 +867,10 @@ static void _setupMaps(struct mCore* core) {
 
 void retro_reset(void) {
 	core->reset(core);
+#ifdef M_CORE_GB
+	_forgetGbPal();
+	_updateGbPal();
+#endif
 	_setupMaps(core);
 
 	rumbleUp = 0;
@@ -952,17 +978,22 @@ bool retro_load_game(const struct retro_game_info* game) {
 
 #ifdef M_CORE_GB
 	if (core->platform(core) == mPLATFORM_GB) {
-		memset(&cam, 0, sizeof(cam));
-		cam.height = GBCAM_HEIGHT;
-		cam.width = GBCAM_WIDTH;
-		cam.caps = 1 << RETRO_CAMERA_BUFFER_RAW_FRAMEBUFFER;
-		cam.frame_raw_framebuffer = _updateCamera;
-		if (environCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &cam)) {
-			core->setPeripheral(core, mPERIPH_IMAGE_SOURCE, &imageSource);
+		struct GB* gb = core->board;
+
+		/* Asking for the camera interface makes iOS light the privacy indicator, and a later
+		 * video reinit then opens the device. Only the Game Boy Camera cart uses it. */
+		if (gb->memory.mbcType == GB_POCKETCAM) {
+			memset(&cam, 0, sizeof(cam));
+			cam.height = GBCAM_HEIGHT;
+			cam.width = GBCAM_WIDTH;
+			cam.caps = 1 << RETRO_CAMERA_BUFFER_RAW_FRAMEBUFFER;
+			cam.frame_raw_framebuffer = _updateCamera;
+			if (environCallback(RETRO_ENVIRONMENT_GET_CAMERA_INTERFACE, &cam)) {
+				core->setPeripheral(core, mPERIPH_IMAGE_SOURCE, &imageSource);
+			}
 		}
 
 		const char* modelName = mCoreConfigGetValue(&core->config, "gb.model");
-		struct GB* gb = core->board;
 
 		if (modelName) {
 			gb->model = GBNameToModel(modelName);
@@ -995,12 +1026,20 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 
 	core->reset(core);
+#ifdef M_CORE_GB
+	/* The first read runs before the model is known. Read again so a chosen palette locks onto it. */
+	_forgetGbPal();
+	_updateGbPal();
+#endif
 	_setupMaps(core);
 
 	return true;
 }
 
 void retro_unload_game(void) {
+#ifdef M_CORE_GB
+	_forgetGbPal();
+#endif
 	if (!core) {
 		return;
 	}

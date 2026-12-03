@@ -242,7 +242,9 @@ if(APPLE)
 	endif()
 	add_definitions(-D_DARWIN_C_SOURCE)
 	list(APPEND OS_LIB "-framework Foundation")
-	if(NOT CMAKE_SYSTEM_VERSION VERSION_LESS "10.0") # Darwin 10.x is Mac OS X 10.6
+	# Darwin 10.x is Mac OS X 10.6. iOS keeps the caller's deployment target;
+	# 10.6 is not a valid iPhoneOS minimum and breaks the cross compile.
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_VERSION VERSION_LESS "10.0")
 		set(CMAKE_OSX_DEPLOYMENT_TARGET "10.6")
 	endif()
 	# Not supported until Xcode 9
