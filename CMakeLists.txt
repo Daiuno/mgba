@@ -242,9 +242,9 @@ if(APPLE)
 	endif()
 	add_definitions(-D_DARWIN_C_SOURCE)
 	list(APPEND OS_LIB "-framework Foundation")
-	# Darwin 10.x is Mac OS X 10.6. iOS keeps the caller's deployment target;
-	# 10.6 is not a valid iPhoneOS minimum and breaks the cross compile.
-	if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_VERSION VERSION_LESS "10.0")
+	# Darwin 10.x is Mac OS X 10.6. iOS and tvOS keep the caller's deployment target;
+	# 10.6 is not a valid iPhoneOS or AppleTVOS minimum and breaks the cross compile.
+	if(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS" AND NOT CMAKE_SYSTEM_VERSION VERSION_LESS "10.0")
 		set(CMAKE_OSX_DEPLOYMENT_TARGET "10.6")
 	endif()
 	# Not supported until Xcode 9
@@ -577,7 +577,8 @@ if(USE_FFMPEG)
 		set(CPACK_DEBIAN_PACKAGE_DEPENDS "${CPACK_DEBIAN_PACKAGE_DEPENDS},libswscale${LIBSWSCALE_VERSION_MAJOR}|libswscale-ffmpeg${LIBSWSCALE_VERSION_MAJOR}")
 		set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libavcodec-extra|libavcodec-ffmpeg-extra${LIBAVCODEC_VERSION_MAJOR}")
 	endif()
-	if(APPLE)
+	# VideoDecodeAcceleration is not in the tvOS SDK. CoreVideo is only pulled in with it.
+	if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 		list(APPEND DEPENDENCY_LIB "-framework VideoDecodeAcceleration" "-framework CoreVideo")
 	endif()
 endif()
